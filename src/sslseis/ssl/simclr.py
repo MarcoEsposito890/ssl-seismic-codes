@@ -1,5 +1,5 @@
-# The comparison between SimCLR and MAE extends preliminary work by Samuel Pasquier:
-# https://github.com/Samepsilon/SSL-SeismicData. No code is reused from that repository.
+# The SimCLR/MAE comparison builds on preliminary experiments by Samuel Pasquier on STEAD
+# (https://github.com/Samepsilon/SSL-SeismicData), which in turn followed Liu et al. (2023).
 """Contrastive objective (NT-Xent) on the shared encoder."""
 
 from __future__ import annotations
