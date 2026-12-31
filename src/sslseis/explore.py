@@ -405,6 +405,85 @@ def plot_neighbours(r: dict, sampling_rate: int):
     return fig
 
 
+# -- schemes of the two methods --------------------------------------------
+def _scheme_wave(ax, x0: float, y0: float, width: float, height: float, w: np.ndarray, color: str, hidden=None,
+                 lw: float = 0.5) -> None:
+    """One component drawn inside a box; `hidden`: mask of the patches covered in grey."""
+    ax.add_patch(mpl.patches.Rectangle((x0, y0), width, height, fc="white", ec="0.6", lw=0.7))
+    t = x0 + width * np.arange(len(w)) / (len(w) - 1)
+    ax.plot(t, y0 + height / 2 + 0.45 * height * w, color=color, lw=lw)
+    if hidden is not None:
+        step = width / len(hidden)
+        for k in np.flatnonzero(hidden):
+            ax.add_patch(mpl.patches.Rectangle((x0 + k * step, y0), step, height, fc="0.85", ec="white", lw=0.4,
+                                               zorder=3))
+
+
+def _scheme_box(ax, x0: float, y0: float, width: float, height: float, text: str) -> None:
+    ax.add_patch(mpl.patches.FancyBboxPatch((x0, y0), width, height, boxstyle="round,pad=0,rounding_size=0.08",
+                                            fc="0.95", ec="0.3", lw=0.8))
+    ax.text(x0 + width / 2, y0 + height / 2, text, ha="center", va="center")
+
+
+def _scheme_arrow(ax, start, end, style: str = "-|>", color: str = "0.3", ls: str = "-") -> None:
+    ax.annotate("", end, start, arrowprops={"arrowstyle": style, "color": color, "lw": 0.9, "ls": ls,
+                                            "shrinkA": 1, "shrinkB": 1, "mutation_scale": 8})
+
+
+def _scheme_axes(height: float):
+    fig, ax = plt.subplots(figsize=(TWO_COL, TWO_COL * height / 10))
+    fig.subplots_adjust(0, 0, 1, 1)
+    ax.set(xlim=(0, 10), ylim=(0, height), aspect="equal")
+    ax.axis("off")
+    return fig, ax
+
+
+def plot_mae_scheme(x: np.ndarray, n_patches: int = 20, mask_ratio: float = 0.75, seed: int = 0):
+    """Masked autoencoder, drawn with the vertical component of the window (C, L)."""
+    w = x[0] / np.abs(x[0]).max()
+    hidden = np.zeros(n_patches, dtype=bool)
+    hidden[np.random.default_rng(seed).permutation(n_patches)[: int(round(mask_ratio * n_patches))]] = True
+    with paper_style():
+        fig, ax = _scheme_axes(1.9)
+        y, h = 0.65, 0.8
+        _scheme_wave(ax, 0.1, y, 2.6, h, w, "0.15", hidden)
+        _scheme_box(ax, 3.3, y, 1.1, h, "Encoder")
+        _scheme_box(ax, 5.2, y, 1.1, h, "Decoder")
+        _scheme_wave(ax, 7.0, y, 2.6, h, w, "0.15")
+        for a, b in ((2.7, 3.3), (4.4, 5.2), (6.3, 7.0)):
+            _scheme_arrow(ax, (a, y + h / 2), (b, y + h / 2))
+        for x0, text in ((1.4, f"{hidden.sum()} of {n_patches} patches are hidden"), (3.85, "sees the visible patches"),
+                         (5.75, "used in training only"), (8.3, "target: the hidden patches")):
+            ax.text(x0, y - 0.12, text, ha="center", va="top", fontsize=6.5, color="0.35")
+    return fig
+
+
+def plot_simclr_scheme(cfg, x: np.ndarray, other: np.ndarray, seed: int = 0):
+    """SimCLR, drawn with two views of the window `x` and one of another window (vertical component)."""
+    a, b = simclr_views(cfg, x, "simclr", seed)
+    c, _ = simclr_views(cfg, other, "simclr", seed)
+    blue, orange = CATEGORICAL[1], CATEGORICAL[2]
+    with paper_style():
+        fig, ax = _scheme_axes(3.1)
+        h, rows = 0.7, (2.2, 1.25, 0.2)
+        _scheme_wave(ax, 0.1, (rows[0] + rows[1]) / 2, 2.0, h, x[0] / np.abs(x[0]).max(), blue)
+        _scheme_wave(ax, 0.1, rows[2], 2.0, h, other[0] / np.abs(other[0]).max(), orange)
+        _scheme_box(ax, 5.6, rows[2], 1.1, rows[0] + h - rows[2], "Encoder")
+        for y, w, color, name in zip(rows, (a, b, c), (blue, blue, orange), ("view 1", "view 2", "view")):
+            _scheme_wave(ax, 3.0, y, 2.0, h, w[0] / np.abs(w[0]).max(), color)
+            ax.text(3.0, y + h + 0.03, name, fontsize=6.5, color="0.35", va="bottom")
+            _scheme_arrow(ax, (2.1, rows[2] + h / 2 if color == orange else (rows[0] + rows[1] + h) / 2),
+                          (3.0, y + h / 2))
+            _scheme_arrow(ax, (5.0, y + h / 2), (5.6, y + h / 2))
+            _scheme_arrow(ax, (6.7, y + h / 2), (7.25, y + h / 2))
+            ax.add_patch(mpl.patches.Circle((7.4, y + h / 2), 0.13, fc=color, ec="none"))
+        for y0, y1, text in ((rows[0], rows[1], "same window: closer"), (rows[1], rows[2], "different windows: apart")):
+            _scheme_arrow(ax, (7.4, y0 + h / 2 - 0.15), (7.4, y1 + h / 2 + 0.15), style="<|-|>",
+                          ls="-" if y1 == rows[1] else ":")
+            ax.text(7.65, (y0 + y1 + h) / 2, text, va="center")
+    return fig
+
+
 # -- training and scores ---------------------------------------------------
 def plot_windows(x: np.ndarray, labels, class_names, sampling_rate: int, patch_size: int | None = None):
     """Windows side by side, three components each; vertical lines mark the patches."""
@@ -435,6 +514,21 @@ def plot_losses(runs: dict):
             ax.set_xlabel("Epoch")
             ax.set_ylabel("Loss")
             _panel_title(ax, "abcdef"[i], method_label(name))
+    return fig
+
+
+def plot_scores(scores: pd.DataFrame, chance: float):
+    """Horizontal bars. Columns: method, name, score."""
+    with paper_style():
+        fig, ax = plt.subplots(figsize=(ONE_COL, 0.3 * len(scores) + 0.5), layout="constrained")
+        y = np.arange(len(scores))[::-1]
+        ax.barh(y, scores["score"], height=0.65, color=[METHODS[m]["color"] for m in scores["method"]])
+        for yi, v in zip(y, scores["score"]):
+            ax.text(v + 0.01, yi, f"{v:.2f}", va="center", fontsize=7)
+        ax.axvline(chance, color="0.3", lw=0.7, ls=":")
+        ax.set_yticks(y, scores["name"])
+        ax.set_xlim(0, 1)
+        ax.set_xlabel("Macro-F1")
     return fig
 
 

@@ -27,3 +27,5 @@ def test_reconstruction_and_neighbours(tmp_path):
     r = explore.hamming_neighbours(cfg, encoder, "trigger_class", int(idx[0]), bits=8, k=5)
     assert len(r["code"]) == 8 and (np.diff(r["distances"]) >= 0).all()
     assert explore.linear_cka(x[:, 0], x[:, 0]) == pytest.approx(1.0)
+    for fig in (explore.plot_mae_scheme(x[0]), explore.plot_simclr_scheme(cfg, x[0], x[1])):
+        assert fig.axes
