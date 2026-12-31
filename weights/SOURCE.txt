@@ -1,0 +1,18 @@
+Pretrained encoders
+
+This folder contains the four encoders described in the paper, one file per pretraining method:
+
+  mae-stft_seed0.pt          masked reconstruction, STFT loss
+  mae_seed0.pt               masked reconstruction, waveform loss
+  simclr-freqmask_seed0.pt   contrastive, with frequency mask
+  simclr_seed0.pt            contrastive
+
+They come from the first of the three random seeds used in the paper, so the scores obtained with
+these files may differ slightly from the reported averages. Each encoder has 4,783,104 parameters.
+
+Input: three components (Z, N, E), 10 s at 100 Hz, prepared with
+sslseis.data.windows.preprocess_window.
+
+Training data: windows from STEAD, the STanford EArthquake Dataset (Mousavi, Sheng, Zhu and Beroza,
+IEEE Access, 2019, doi 10.1109/ACCESS.2019.2947848), distributed under the CC BY 4.0 license.
+No labels were used for pretraining.

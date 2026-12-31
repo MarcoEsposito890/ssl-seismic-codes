@@ -1,0 +1,140 @@
+# Only existing keys can be overridden. Each run saves its resolved config.
+
+project:
+  name: seismic-ssl
+  primary_metric: macro_f1      # fallback; each task declares its own metric
+
+experiment:
+  tasks: [trigger_class, distance_trig, magnitude_trig, event_noise_trig]
+
+paths:
+  data_dir: ./data
+  runs_dir: ./runs
+  results_dir: ./results
+  seisbench_cache: ~/.seisbench
+  dataset_path: null            # SeisBench folder or trace cache; null = look up in seisbench_cache
+  allow_download: false
+
+data:
+  dataset: STEAD
+  sampling_rate: 100
+  component_order: ZNE
+  window_seconds: 10.0
+  normalization: joint_std      # joint_std | joint_peak | per_channel_std
+  detrend: true
+  taper_fraction: 0.05
+  eps: 1.0e-6
+  earthquake_categories: [earthquake_local, earthquake]
+  # STEAD subset, drawn once before the split
+  max_event_traces: 60000
+  max_noise_traces: 20000
+  selection_seed: 42
+
+splits:
+  group_key: group              # source event; noise traces are singletons
+  fractions: {train: 0.8, val: 0.1, test: 0.1}
+  seed: 42
+  report_overlap_on: [trace_id, group, station_code]
+
+# The anchor phase sits trigger_s +- jitter_s after the window start.
+tasks:
+  event_noise_trig:
+    base: event_noise
+    trigger_s: 1.0
+    jitter_s: 0.5
+    noise_before_events: true   # also draw noise before the first arrival
+    max_per_class: 20000
+    metric: auroc
+  distance_trig:
+    base: distance
+    n_bins: 5                   # quantiles of the training split
+    trigger_s: 1.0
+    jitter_s: 0.5
+    max_per_class: 10000
+    metric: macro_f1
+  trigger_class:                # noise / P / S
+    base: trigger
+    trigger_s: 1.0
+    jitter_s: 0.5
+    min_sp_s: 0.5               # events with a shorter S-P time are excluded
+    noise_before_events: true
+    max_per_class: 15000
+    metric: macro_f1
+  magnitude_trig:
+    base: magnitude
+    n_bins: 3
+    magnitude_type: ml          # a single scale; null = all
+    trigger_s: 1.0
+    jitter_s: 0.5
+    max_per_class: 10000
+    metric: macro_f1
+
+encoder:                        # shared by all methods
+  patch_size: 50                # 0.5 s, 20 tokens
+  embed_dim: 256
+  depth: 6
+  num_heads: 8
+  mlp_ratio: 4.0
+  dropout: 0.1
+  pool: mean                    # mean | cls
+
+pretrain:
+  task: trigger_class           # training windows of this task, labels ignored
+  epochs: 100
+  batch_size: 256
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  warmup_epochs: 10
+  log_every: 5
+  early_stopping: false         # false: same number of steps for every method
+  early_stopping_patience: 10
+  max_optimizer_steps: null
+  workers: 2
+  simclr:
+    temperature: 0.5
+    projection_dim: 128
+    event_aware_negatives: false  # true: traces of the same event are not negatives
+    augmentations:
+      time_shift: {enabled: true, max_shift_s: 1.0}
+      amplitude_scale: {enabled: true, log_sigma: 0.2}
+      add_noise_snr: {enabled: true, snr_db_range: [5.0, 30.0]}
+      channel_dropout: {enabled: true, p: 0.1}
+      polarity_flip: {enabled: true, p: 0.5}
+      rotate_horizontal: {enabled: true}
+      frequency_mask: {enabled: false, max_width_hz: 10.0}   # on in simclr-freqmask
+      time_warp: {enabled: false}   # not supported: it changes the S-P time
+  mae:
+    mask_ratio: 0.75
+    decoder_depth: 2
+    decoder_dim: 128
+    loss: waveform              # waveform | stft (mae-stft)
+    norm_target: false          # true: per-patch normalised target
+    stft_fft_sizes: [64, 128, 256]
+
+downstream:
+  protocol: linear_probe        # linear_probe | finetune
+  label_fractions: [0.01, 0.1, 1.0]
+  subset_seed: 42               # same labelled subset for every method
+  epochs: 50
+  batch_size: 128
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  head_hidden: [256, 64]        # finetune only
+  log_every: 10
+  workers: 2
+
+codes:
+  bits: [8, 16, 32, 64, 128]    # pca_sign and itq skip values above the embedding dimension
+  methods: [random_sign, pca_sign, itq]
+  itq_iterations: 50
+  handcrafted:                  # log band energies
+    bands_hz: [1, 2, 4, 8, 16, 32, 50]
+    n_segments: 5
+    standardize: true
+  k: 10
+  label_fraction: 1.0
+  seed: 0
+  fit_on: pool                  # pool: one unlabelled fit per encoder | task_labelled
+  pool_max: 20000
+  pool_task: trigger_class      # training windows used for the fit; null = pretrain.task
+  nested_random: true           # the b-bit random code is a prefix of the longest one

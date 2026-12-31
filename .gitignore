@@ -1,0 +1,19 @@
+/data/
+/runs/
+/results/
+*.npy
+*.hdf5
+*.h5
+*.pt
+!/weights/*.pt
+
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+*.egg-info/
+.DS_Store
+
+# study notes
+/notebooks/studio.ipynb
