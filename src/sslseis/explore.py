@@ -19,6 +19,7 @@ from . import pipeline
 from .data.augment import build_augmentation
 from .data.datasets import ContrastivePairDataset
 from .data.splits import sample_label_subset
+from .data.windows import detrend
 from .eval.codes import Binarizer
 from .models import build_encoder
 from .runs import set_seed
@@ -481,6 +482,211 @@ def plot_simclr_scheme(cfg, x: np.ndarray, other: np.ndarray, seed: int = 0):
             _scheme_arrow(ax, (7.4, y0 + h / 2 - 0.15), (7.4, y1 + h / 2 + 0.15), style="<|-|>",
                           ls="-" if y1 == rows[1] else ":")
             ax.text(7.65, (y0 + y1 + h) / 2, text, va="center")
+    return fig
+
+
+# -- figures of the paper --------------------------------------------------
+PAPER_TASKS = {"trigger_class": ("Noise / P / S", 1 / 3), "distance_trig": ("Distance (5 classes)", 1 / 5),
+               "magnitude_trig": ("Magnitude (3 classes)", 1 / 3)}   # title, chance
+
+
+def code_similarity(cfg, encoder: str, query: int | None = None, task: str = "trigger_class", bits: int = 32,
+                    k: int = 10, seed: int = 0) -> dict:
+    """Hamming distances between the test windows and the labelled windows, and one example.
+
+    `query`: row of a test window; by default a random one among the P windows with the median number of correct
+    neighbours. With its `k` nearest codes come the S and the noise window at the median distance within their class.
+    """
+    set_seed(seed)
+    c = cfg.codes
+    data = pipeline.load_task(cfg, task)
+    archive = np.sort(np.asarray(sample_label_subset(data.items, c.label_fraction, seed=cfg.downstream.subset_seed,
+                                                     group_key=cfg.splits.group_key)))
+    test = np.sort(data.indices("test"))
+    pool, pool_idx = pipeline._code_pool(cfg)
+    enc, _, _ = pipeline._load_encoder(cfg, str(encoder), data.x.shape[1:])
+    binarizer = Binarizer(bits, "itq", seed=c.seed + seed, itq_iterations=c.itq_iterations)
+    binarizer.fit(pipeline._embed_idx(cfg, enc, pool, pool_idx)[0])
+    codes = binarizer.transform(pipeline._embed_idx(cfg, enc, data, archive)[0])
+    queries = binarizer.transform(pipeline._embed_idx(cfg, enc, data, test)[0])
+    y_archive = data.items.loc[archive, "label"].to_numpy(int)
+    y_test = data.items.loc[test, "label"].to_numpy(int)
+    distance = np.stack([(codes != q).sum(axis=1) for q in queries])
+
+    nearest = np.argsort(distance, axis=1, kind="stable")[:, :k]
+    correct = (y_archive[nearest] == y_test[:, None]).sum(axis=1)
+    if query is None:
+        p = y_test == 1
+        gap = np.abs(correct - np.median(correct[p]))
+        q = int(np.random.default_rng(seed).choice(np.flatnonzero(p & (gap == gap[p].min()))))
+    else:
+        q = int(np.flatnonzero(test == query)[0])
+    rows = list(nearest[q])
+    for label in (2, 0):
+        of_class = np.flatnonzero(y_archive == label)
+        of_class = of_class[np.argsort(distance[q][of_class], kind="stable")]
+        rows.append(of_class[len(of_class) // 2])
+    same = y_test[:, None] == y_archive[None]
+    return {"query": np.asarray(data.x[test[q]]), "query_label": y_test[q], "code": queries[q],
+            "windows": np.asarray(data.x[archive[rows]]),
+            "codes": codes[rows], "labels": y_archive[rows], "distances": distance[q][rows],
+            "pairs": np.bincount(distance.ravel(), minlength=bits + 1),
+            "same_class": np.bincount(distance[same], minlength=bits + 1), "class_names": data.info["class_names"]}
+
+
+def plot_similarity(r: dict, n_nearest: int = 5, min_pairs: int = 1000):
+    """(a) Query, nearest codes and two distant ones, different bits in red. (b) Same-class pairs against distance."""
+    show = [*range(n_nearest), len(r["labels"]) - 2, len(r["labels"]) - 1]
+    y = [0, *(1.35 + np.arange(n_nearest)), *(1.7 + n_nearest + np.arange(2))]
+    rows = [(r["query"][0], r["code"], r["query_label"], None)] + [(r["windows"][i][0], r["codes"][i], r["labels"][i],
+                                                     r["distances"][i]) for i in show]
+    n_bits = len(r["code"])
+    step = 11.5 / n_bits
+    with paper_style():
+        fig, (ax, bx) = plt.subplots(2, 1, figsize=(ONE_COL, 2.7), height_ratios=[2.3, 1], layout="constrained")
+        for yi, (w, code, label, d) in zip(y, rows):
+            t = np.linspace(0, 10, len(w))
+            ax.plot(t, yi - 0.42 * w / np.abs(w).max(), color=CATEGORICAL[label], lw=0.45)
+            ax.text(-0.25, yi, "Query" if d is None else r["class_names"][label].capitalize(), ha="right",
+                    va="center", fontsize=6.5)
+            for j, bit in enumerate(code):
+                on, off = ("0.25", "0.9") if bit == r["code"][j] else ("#d62728", "#f4b6b6")
+                ax.add_patch(mpl.patches.Rectangle((10.6 + step * j, yi - 0.34), 0.86 * step, 0.68,
+                                                   fc=on if bit else off, lw=0))
+            if d is not None:
+                ax.text(22.4, yi, str(d), va="center", fontsize=6.5)
+        ax.axhline(0.68, color="0.75", lw=0.5)
+        ax.axhline(1.03 + n_nearest, color="0.75", lw=0.5, ls=":")
+        for x0, text in ((5, "Window (Z)"), (16.3, f"{n_bits}-bit code"), (22.55, "$d_H$")):
+            ax.text(x0, -0.75, text, ha="center", fontsize=6.5)
+        ax.set(xlim=(-2.2, 23.2), ylim=(3.2 + n_nearest, -1.0))
+        ax.axis("off")
+        _panel_title(ax, "a", "")
+        d = np.flatnonzero(r["pairs"] >= min_pairs)
+        bx.plot(d, r["same_class"][d] / r["pairs"][d], color=CATEGORICAL[1], marker="o", ms=2.5, lw=1.2)
+        bx.axhline(1 / 3, color=REF, lw=0.7, ls=":")
+        bx.set(xlabel="Hamming distance $d_H$ [bits]", ylabel="Same class", ylim=(0, 1.03))
+        _panel_title(bx, "b", "")
+    return fig
+
+
+def raw_windows(cfg, traces, task: str, rows) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(windows before the normalisation, windows as seen by the encoder, magnitudes). `traces`: dataset."""
+    data = pipeline.load_task(cfg, task)
+    length = data.x.shape[-1]
+    raw = []
+    for row in data.items.loc[list(rows)].itertuples():
+        start = int(round(row.anchor)) - int(row.anchor_in_window)
+        raw.append(detrend(np.asarray(traces.get_waveforms(int(row.row_index)))[:, start:start + length]))
+    return np.stack(raw), np.asarray(data.x[list(rows)]), data.items.loc[list(rows), "magnitude"].to_numpy(float)
+
+
+def plot_examples(modules: dict, x: np.ndarray, raw: np.ndarray, normalised: np.ndarray, magnitudes,
+                  sampling_rate: int, seed: int = 0):
+    """(a)-(c) masked reconstruction of the window `x`; (d)-(e) two windows before and after the normalisation."""
+    outputs = {name: reconstruct(m, x[None], seed) for name, m in modules.items()}
+    mask = next(iter(outputs.values()))[1][0]
+    z = x[0]
+    t = np.arange(len(z)) / sampling_rate
+    edges = np.linspace(0, len(z) / sampling_rate, len(mask) + 1)
+    hidden = np.repeat(mask, len(z) // len(mask))
+    lim, top = 1.05 * np.abs(z).max(), _spectrogram(z).max()
+    small = {"font.size": 7, "axes.titlesize": 7, "axes.labelsize": 7, "xtick.labelsize": 6, "ytick.labelsize": 6,
+             "axes.titlepad": 3}
+    with paper_style(), mpl.rc_context(small):
+        fig = plt.figure(figsize=(ONE_COL, 2.45), layout="constrained")
+        fig.get_layout_engine().set(w_pad=0.01, h_pad=0.01, wspace=0.03, hspace=0.03)
+        upper, lower = fig.subfigures(2, 1, height_ratios=[1.35, 1.1])
+        axes = upper.subplots(2, 1 + len(outputs), sharex=True, height_ratios=[1, 1.1])
+        for j, (name, w) in enumerate([("Original", z), *((method_label(n), o[0][0, 0]) for n, o in outputs.items())]):
+            ax, sx = axes[:, j]
+            for i in np.flatnonzero(mask):
+                ax.axvspan(edges[i], edges[i + 1], color="0.9", lw=0)
+            if j:
+                ax.plot(t, z, color="0.65", lw=0.35)
+            ax.plot(t, np.where(hidden, w, np.nan) if j else w, color="#d62728" if j else "0.15", lw=0.45)
+            ax.set(xlim=(0, edges[-1]), ylim=(-lim, lim), yticks=[])
+            _panel_title(ax, "abcde"[j], name)
+            sx.imshow(_spectrogram(w), origin="lower", aspect="auto", cmap="magma", rasterized=True,
+                      extent=(0, edges[-1], 0, sampling_rate / 2), vmin=top - 60, vmax=top)
+            if j:
+                sx.set_yticklabels([])
+        axes[1, 0].set_ylabel("Freq. [Hz]")
+        axes = lower.subplots(1, 2, sharey=True)
+        for j, (windows, name) in enumerate(((raw, "As recorded"), (normalised, "Normalised (input)"))):
+            scale = 2.1 * np.abs(windows[:, 0]).max()
+            for i, color in enumerate((SEQUENTIAL[1], SEQUENTIAL[4])):
+                axes[j].plot(t, windows[i, 0] / scale + 0.5 - i, color=color, lw=0.45)
+            axes[j].set(xlim=(0, edges[-1]), ylim=(-1.02, 1.02), xlabel="Time [s]")
+            axes[j].set_yticks([0.5, -0.5], [f"$M_L$ {m:.1f}" for m in magnitudes])
+            axes[j].tick_params(axis="y", length=0)
+            _panel_title(axes[j], "abcdefg"[1 + len(outputs) + j], name)
+    return fig
+
+
+def _score_line(ax, chunk: pd.DataFrame, x: str, method: str, filled: bool = True) -> None:
+    m = METHODS[method]
+    chunk = chunk.sort_values(x)
+    ax.fill_between(chunk[x], chunk["min"], chunk["max"], color=m["color"], alpha=0.14, lw=0)
+    ax.plot(chunk[x], chunk["mean"], color=m["color"], marker=m["marker"], ls="-" if filled else "--",
+            mfc=m["color"] if filled else "white", mec=m["color"])
+
+
+def _score_axes(height: float):
+    fig, axes = plt.subplots(1, len(PAPER_TASKS), figsize=(TWO_COL, height), layout="constrained")
+    for i, (ax, (title, chance)) in enumerate(zip(axes, PAPER_TASKS.values())):
+        ax.axhline(chance, color=REF, lw=0.7, ls=":", zorder=1)
+        ax.set_ylabel("Macro-F1")
+        _panel_title(ax, "abc"[i], title)
+    return fig, axes
+
+
+def _score_legend(fig, methods, extra) -> None:
+    handles = [Line2D([], [], color=METHODS[m]["color"], marker=METHODS[m]["marker"], label=METHODS[m]["label"])
+               for m in methods]
+    fig.legend(handles=[*handles, *extra], loc="outside upper center", ncol=len(handles) + len(extra),
+               columnspacing=1.2, handletextpad=0.5)
+
+
+def plot_label_fraction(scores: pd.DataFrame):
+    """Test score against the labelled fraction. Columns: task, method, protocol, label_fraction, mean, min, max."""
+    methods = ("mae-stft", "simclr-freqmask", "handcrafted", "scratch")
+    with paper_style():
+        fig, axes = _score_axes(2.1)
+        for ax, task in zip(axes, PAPER_TASKS):
+            for (method, protocol), chunk in scores[scores["task"] == task].groupby(["method", "protocol"]):
+                if method in methods:
+                    _score_line(ax, chunk, "label_fraction", method, filled=protocol == "linear_probe")
+            fractions = sorted(scores["label_fraction"].unique())
+            ax.set_xscale("log")
+            ax.set_xticks(fractions, [f"{100 * f:g}%" for f in fractions])
+            ax.minorticks_off()
+            ax.set_xlabel("Labelled training windows")
+        _score_legend(fig, methods, [
+            Line2D([], [], color="0.25", marker="o", label="Frozen (linear probe)"),
+            Line2D([], [], color="0.25", marker="o", ls="--", mfc="white", label="Fine-tuned")])
+    return fig
+
+
+def plot_code_length(scores: pd.DataFrame, binarizer: str = "itq"):
+    """Test score against bits per window; dashes: the float representation.
+
+    Columns: task, method, binarizer, n_bits, mean, min, max.
+    """
+    methods = ("mae-stft", "simclr-freqmask", "handcrafted", "raw")
+    with paper_style():
+        fig, axes = _score_axes(2.2)
+        for ax, task in zip(axes, PAPER_TASKS):
+            for method in methods:
+                chunk = scores[(scores["task"] == task) & (scores["method"] == method)]
+                _score_line(ax, chunk[chunk["binarizer"] == binarizer], "n_bits", method)
+                ax.plot([280], chunk.loc[chunk["binarizer"] == "float32", "mean"], marker="_", ms=9, mew=1.8,
+                        color=METHODS[method]["color"])
+            ax.set_xscale("log", base=2)
+            ax.set_xticks([8, 16, 32, 64, 128, 280], ["8", "16", "32", "64", "128", "float"])
+            ax.minorticks_off()
+            ax.set_xlabel("Bits per window")
+        _score_legend(fig, methods, [Line2D([], [], color="0.25", marker="_", ms=9, mew=1.8, lw=0, label="Float")])
     return fig
 
 
